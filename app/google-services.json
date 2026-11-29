@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "64794309272",
+    "project_id": "bachelorbill-18257",
+    "storage_bucket": "bachelorbill-18257.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:64794309272:android:75e027f00fdd4340e556ed",
+        "android_client_info": {
+          "package_name": "com.asmhanif.bachelorbill"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBTX5GYrNJXjVDlszJzmlxU1ACrxiz0mFE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

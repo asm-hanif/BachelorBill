@@ -1,0 +1,3 @@
+-keep class com.asmhanif.bachelorbill.core.** { *; }
+-keep class com.asmhanif.bachelorbill.sync.Msg { *; }
+-keep class com.asmhanif.bachelorbill.data.Persisted** { *; }
