@@ -159,7 +159,6 @@ private fun MainScaffold(
                         }
                         DropdownMenuItem(text = { Text("My Profile") }, onClick = { menu = false; showProfileDialog = true })
                         DropdownMenuItem(text = { Text("Create / join another group") }, onClick = { menu = false; onAddGroup() })
-                        DropdownMenuItem(text = { Text("Sync now") }, onClick = { menu = false; app.sync.syncNow() })
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Log Out", color = MaterialTheme.colorScheme.error) },

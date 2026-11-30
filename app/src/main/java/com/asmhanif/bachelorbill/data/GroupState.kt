@@ -24,6 +24,7 @@ class GroupState(
     val me: Member? get() = myId?.let { members[it] }
     val isApproved: Boolean get() = me?.let { it.status == STATUS_APPROVED } == true
     val isAdmin: Boolean get() = me?.let { it.role == ROLE_ADMIN && it.active && it.status == STATUS_APPROVED } == true
+    val isCreator: Boolean get() = me?.isCreator == true || (isAdmin && members.values.none { it.isCreator })
     val synced: Boolean get() = config != null && members.isNotEmpty()
 
     val approvedMembers: Map<String, Member> get() = members.filterValues { it.status == STATUS_APPROVED }

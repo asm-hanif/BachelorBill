@@ -108,7 +108,7 @@ class Repository(context: Context) {
             val st = openStore(g) ?: return@launch
             val month = currentMonth()
             val entries = ArrayList<Pair<String, String?>>()
-            entries += Keys.member(me) to AppJson.encodeToString(Member(name, ROLE_ADMIN))
+            entries += Keys.member(me) to AppJson.encodeToString(Member(name, ROLE_ADMIN, isCreator = true))
             entries += Keys.CFG to AppJson.encodeToString(Config(groupName.trim()))
             for ((id, label) in DEFAULT_FEES) entries += Keys.fee(month, id) to AppJson.encodeToString(Fee(label, 0))
             val ops = st.createOps(me, entries)
@@ -201,6 +201,14 @@ class Repository(context: Context) {
                 m.copy(groups = rest, active = if (m.active == groupId) rest.firstOrNull()?.let { groupIdOf(it) } else m.active)
             }
         }
+    }
+
+    /** Deletes group permanently from device. Only Primary Admin (creator) can delete group. */
+    fun deleteGroup(groupId: String): Boolean {
+        val gs = _states.value[groupId]
+        if (gs != null && !gs.isCreator) return false
+        leaveGroup(groupId)
+        return true
     }
 
     // ------------------------------------------------------------------ settings

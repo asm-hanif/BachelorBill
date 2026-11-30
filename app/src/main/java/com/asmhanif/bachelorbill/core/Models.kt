@@ -59,6 +59,8 @@ data class Member(
     val minMeals: Int? = null,
     /** Approval status: APPROVED, PENDING, REJECTED */
     val status: String = STATUS_APPROVED,
+    /** true if this member created the group (Primary Admin). Only creator can delete group. */
+    val isCreator: Boolean = false,
 )
 
 @Serializable

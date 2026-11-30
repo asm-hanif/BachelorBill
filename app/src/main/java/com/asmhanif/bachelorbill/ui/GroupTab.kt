@@ -60,7 +60,7 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                 if (gs.isAdmin) {
                     val code = gs.secret.code
                     Text(code, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
-                    Text("Share this code, or let them scan the QR. They join instantly and receive all data over Bluetooth.", style = MaterialTheme.typography.bodySmall)
+                    Text("Share this code or QR with your roommates. When they join, their request will appear under 'Pending Join Requests' below for your approval.", style = MaterialTheme.typography.bodySmall)
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { QrCode(JoinCode.toLink(code)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
@@ -71,8 +71,8 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, "Join ${gs.name} on BachelorBill. Code: $code  (${JoinCode.toLink(code)})")
                             }
-                            ctx.startActivity(Intent.createChooser(send, "Share join code"))
-                        }) { Text("Share") }
+                            ctx.startActivity(Intent.createChooser(send, "Share code"))
+                        }) { Text("Share code") }
                     }
                 } else Text("Ask an admin to show you the group's join code or QR.")
             }
@@ -123,7 +123,10 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (m.role == ROLE_ADMIN) Badge("Admin")
+                        when {
+                            m.isCreator -> Badge("Primary Admin")
+                            m.role == ROLE_ADMIN -> Badge("Co-Admin")
+                        }
                     }
                 }
                 if (gs.isAdmin) Text("Tap a member to make them admin, set their minimum meals, or deactivate them.", style = MaterialTheme.typography.bodySmall)
@@ -140,8 +143,7 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                 KeyValue("Firebase Cloud", if (status.internet) "Connected" else "Connecting...")
                 if (status.lastSync > 0) KeyValue("Last Cloud Update", DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(status.lastSync)))
                 status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Text("All mess data is stored securely in Firebase Cloud Firestore and synced in real-time.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { app.sync.syncNow() }, modifier = Modifier.fillMaxWidth()) { Text("Sync Now") }
+                Text("All mess data is stored securely in Firebase Cloud Firestore and synced automatically in real-time.", style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Background Cloud Sync", modifier = Modifier.weight(1f))
                     Switch(checked = meta.background, onCheckedChange = {
@@ -171,11 +173,20 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Save name") }
 
-                OutlinedButton(
-                    onClick = { leave = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Leave this group on this phone", color = MaterialTheme.colorScheme.error)
+                if (gs.isCreator) {
+                    OutlinedButton(
+                        onClick = { leave = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Delete / Disband Group", color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { leave = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Leave this group", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -185,9 +196,11 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
         gs.members[id]?.let { m -> MemberDialog(gs, id, m, onSave = { repo.setMember(gs.groupId, id, it) }, onDismiss = { memberDialog = null }) }
     }
     if (leave) ConfirmDialog(
-        "Leave group?",
-        "This deletes the group's data from this phone only. You can join again with the code and get everything back from other members.",
-        "Leave", { repo.leaveGroup(gs.groupId) }, { leave = false },
+        if (gs.isCreator) "Delete group?" else "Leave group?",
+        if (gs.isCreator) "This will permanently remove this group from your device." else "This removes the group from your phone.",
+        if (gs.isCreator) "Delete Group" else "Leave",
+        { if (gs.isCreator) repo.deleteGroup(gs.groupId) else repo.leaveGroup(gs.groupId) },
+        { leave = false },
     )
 }
 
