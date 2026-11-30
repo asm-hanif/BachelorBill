@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.asmhanif.bachelorbill.CoreLogicTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-02T18:34:55.571Z" hostname="8ANI6" time="1.051">
+  <properties/>
+  <testcase name="fold_identity_join_and_permissions" classname="com.asmhanif.bachelorbill.CoreLogicTest" time="0.286"/>
+  <testcase name="billing_money_and_allocation" classname="com.asmhanif.bachelorbill.CoreLogicTest" time="0.75"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

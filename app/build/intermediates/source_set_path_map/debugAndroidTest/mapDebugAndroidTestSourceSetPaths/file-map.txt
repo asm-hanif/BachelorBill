@@ -1,0 +1,4 @@
+com.asmhanif.bachelorbill.test.app-androidTest-0 E:\BachelorBill\app\build\generated\res\resValues\androidTest\debug
+com.asmhanif.bachelorbill.test.app-mergeDebugAndroidTestResources-1 E:\BachelorBill\app\build\intermediates\incremental\debugAndroidTest\mergeDebugAndroidTestResources\merged.dir
+com.asmhanif.bachelorbill.test.app-mergeDebugAndroidTestResources-2 E:\BachelorBill\app\build\intermediates\incremental\debugAndroidTest\mergeDebugAndroidTestResources\stripped.dir
+com.asmhanif.bachelorbill.test.app-debugAndroidTest-3 E:\BachelorBill\app\build\intermediates\merged_res\debugAndroidTest\mergeDebugAndroidTestResources

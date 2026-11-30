@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Cream Receipt House Shape -->
+    <path
+        android:fillColor="#FFF9EE"
+        android:pathData="M54,26 L78,40 L78,76 L73.2,82 L68.4,76 L63.6,82 L58.8,76 L54,82 L49.2,76 L44.4,82 L39.6,76 L34.8,82 L30,76 L30,40 Z" />
+
+    <!-- Gold Center Circle -->
+    <path
+        android:fillColor="#F5A623"
+        android:pathData="M54,40 A16,16 0 1,1 53.9,40 Z" />
+
+    <!-- Cream Division Lines (3 Slices) -->
+    <path
+        android:strokeColor="#FFF9EE"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,56 L54,40 M54,56 L67.8,64 M54,56 L40.2,64" />
+
+</vector>
