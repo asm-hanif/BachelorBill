@@ -3,6 +3,7 @@ package com.asmhanif.bachelorbill.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import com.asmhanif.bachelorbill.core.Op
 import com.asmhanif.bachelorbill.data.Repository
 import com.google.firebase.firestore.DocumentChange
@@ -47,15 +48,27 @@ class FirebaseTransport(
         }
     }
 
-    override fun peerCount() = if (running && online && listeners.isNotEmpty()) 1 else 0
+    private fun isNetworkOnline(): Boolean {
+        return try {
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    override fun peerCount() = if (running && online) 1 else 0
 
     @Synchronized
     override fun start() {
         if (running) return
         running = true
+        online = isNetworkOnline()
         runCatching { cm.registerDefaultNetworkCallback(netCallback) }
         db.enableNetwork()
         listenAll()
+        handler.onPeerUp(this, "firebase")
     }
 
     @Synchronized
@@ -64,6 +77,7 @@ class FirebaseTransport(
         runCatching { cm.unregisterNetworkCallback(netCallback) }
         listeners.values.forEach { it.remove() }
         listeners.clear()
+        handler.onPeerDown(this, "firebase")
     }
 
     @Synchronized
