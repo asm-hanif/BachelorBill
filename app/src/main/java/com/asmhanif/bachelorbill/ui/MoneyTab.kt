@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -132,66 +134,144 @@ private fun ExpenseDialog(gs: GroupState, old: Expense?, month: String, onDismis
 
 @Composable
 private fun DepositsPage(gs: GroupState, repo: Repository, month: String) {
-    val rows = remember(gs, month) {
+    val allDeposits = remember(gs, month) {
         gs.deposits.entries.filter { it.value.date.startsWith(month) }.sortedByDescending { it.value.date }
     }
+    val grandTotal = remember(allDeposits) { allDeposits.sumOf { it.value.amount } }
+
+    val activeMembers = remember(gs) {
+        gs.members.filterValues { it.active }.entries.sortedBy { it.value.name.lowercase() }
+    }
+
+    val memberGroups = remember(allDeposits, activeMembers) {
+        val map = HashMap<String, MutableList<Pair<String, Deposit>>>()
+        for ((id, d) in allDeposits) {
+            map.getOrPut(d.member) { ArrayList() }.add(id to d)
+        }
+        map.entries.sortedBy { (mid, _) -> gs.nameOf(mid).lowercase() }
+    }
+
     var editing by remember { mutableStateOf<Pair<String?, Deposit?>?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Total ${Money.format(rows.sumOf { it.value.amount })}", style = MaterialTheme.typography.titleMedium)
-                AddButton("Add deposit", { editing = Pair(null, null) })
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Grand Total Deposited by All Members", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(Money.format(grandTotal), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
             }
         }
-        if (rows.isEmpty()) item { Empty("No deposits this month.") }
-        items(rows, key = { it.key }) { (id, d) ->
-            val canEdit = gs.isAdmin || d.member == gs.myId
-            Section(null, Modifier.clickable(enabled = canEdit) { editing = Pair(id, d) }) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(gs.nameOf(d.member), style = MaterialTheme.typography.titleMedium)
-                    Text(Money.format(d.amount), style = MaterialTheme.typography.titleMedium)
+
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Deposits List", style = MaterialTheme.typography.titleMedium)
+                if (gs.isAdmin) {
+                    AddButton("Add Deposit", { editing = Pair(null, null) })
                 }
-                Text(prettyDate(d.date) + if (d.note.isNotBlank()) " · ${d.note}" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!gs.isAdmin) {
+                Text("🔒 Only admins and co-admins can record deposits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        if (allDeposits.isEmpty()) {
+            item { Empty("No deposits recorded for this month.") }
+        } else {
+            items(memberGroups, key = { it.key }) { (memberId, depList) ->
+                val memberTotal = depList.sumOf { it.second.amount }
+                Section(title = null) {
+                    Text(gs.nameOf(memberId), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                    depList.forEach { (id, d) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = gs.isAdmin) { editing = Pair(id, d) }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(prettyDate(d.date), style = MaterialTheme.typography.bodyMedium)
+                                if (d.note.isNotBlank()) {
+                                    Text(d.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(Money.format(d.amount), style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${gs.nameOf(memberId)}'s Total Deposit", style = MaterialTheme.typography.titleSmall)
+                        Text(Money.format(memberTotal), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         }
     }
+
     editing?.let { (id, old) ->
-        DepositDialog(gs, old, month, { editing = null },
+        DepositDialog(
+            gs = gs,
+            old = old,
+            month = month,
+            activeMembers = activeMembers,
+            onDismiss = { editing = null },
             onSave = { repo.putDeposit(gs.groupId, id ?: Repository.newId(), it) },
-            onDelete = if (id != null) ({ repo.deleteDeposit(gs.groupId, id) }) else null)
+            onDelete = if (id != null && gs.isAdmin) ({ repo.deleteDeposit(gs.groupId, id) }) else null
+        )
     }
 }
 
 @Composable
-private fun DepositDialog(gs: GroupState, old: Deposit?, month: String, onDismiss: () -> Unit, onSave: (Deposit) -> Unit, onDelete: (() -> Unit)?) {
-    val members = gs.members.entries.sortedBy { it.value.name.lowercase() }.map { it.key }
-    var who by remember { mutableStateOf(old?.member ?: members.firstOrNull().orEmpty()) }
+private fun DepositDialog(
+    gs: GroupState,
+    old: Deposit?,
+    month: String,
+    activeMembers: List<Map.Entry<String, com.asmhanif.bachelorbill.core.Member>>,
+    onDismiss: () -> Unit,
+    onSave: (Deposit) -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    val memberIds = activeMembers.map { it.key }
+    var who by remember { mutableStateOf(old?.member ?: memberIds.firstOrNull().orEmpty()) }
     var amount by remember { mutableStateOf(old?.let { Money.toInput(it.amount) } ?: "") }
     var note by remember { mutableStateOf(old?.note ?: "") }
     var date by remember { mutableStateOf(old?.date ?: if (month == currentMonth()) Repository.today() else "$month-01") }
     val cents = Money.parse(amount)
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (old == null) "Add deposit" else "Edit deposit") },
+        title = { Text(if (old == null) "Add Deposit (Admin Only)" else "Edit Deposit") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Picker("Member", who, members, { gs.nameOf(it) }, { who = it })
-                AmountField(amount, { amount = it }, "Amount")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Picker("Select Member", who, memberIds, { gs.nameOf(it) }, { who = it })
+                AmountField(amount, { amount = it }, "Deposit Amount")
                 DateButton(date, { date = it }, Modifier.fillMaxWidth())
-                TextInput(note, { note = it }, "Note (optional)")
+                TextInput(note, { note = it }, "Note / Memo (optional)")
             }
         },
         confirmButton = {
-            TextButton(enabled = cents != null && cents > 0 && who.isNotEmpty(), onClick = {
-                onSave(Deposit(who, cents!!, date, note.trim())); onDismiss()
-            }) { Text("Save") }
+            TextButton(
+                enabled = cents != null && cents > 0 && who.isNotEmpty(),
+                onClick = {
+                    onSave(Deposit(who, cents!!, date, note.trim()))
+                    onDismiss()
+                }
+            ) { Text("Save") }
         },
         dismissButton = {
             Row {
                 if (onDelete != null) TextButton(onClick = { onDelete(); onDismiss() }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
-        },
+        }
     )
 }
 

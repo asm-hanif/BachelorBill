@@ -154,13 +154,8 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
 
         // ---------------------------------------------------------------- me
         item {
-            val pg = remember(meta, gs.groupId) { meta.groups.firstOrNull { Repository.groupIdOf(it) == gs.groupId } }
-            val claimedIds = remember(pg, gs) {
-                (pg?.claimedMemberIds.orEmpty() + listOfNotNull(gs.myId)).distinct()
-            }
             var nameError by remember { mutableStateOf<String?>(null) }
-
-            Section("My profile & Account Switcher") {
+            Section("My profile") {
                 var name by remember(gs.me?.name) { mutableStateOf(gs.me?.name.orEmpty()) }
                 TextInput(name, { name = it; nameError = null }, "My name")
                 nameError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -175,47 +170,6 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                     enabled = name.isNotBlank() && name.trim() != gs.me?.name,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Save name") }
-
-                if (claimedIds.size > 1) {
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("Switch User Account on this Device:", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    claimedIds.forEach { mid ->
-                        val memberObj = gs.members[mid]
-                        if (memberObj != null) {
-                            val isActive = mid == gs.myId
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { repo.switchMemberAccount(gs.groupId, mid) }
-                                    .padding(vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        memberObj.name + if (isActive) " (Active)" else "",
-                                        style = if (isActive) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        if (memberObj.role == ROLE_ADMIN) "Admin" else "Member",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (isActive) Badge("Active")
-                                else OutlinedButton(onClick = { repo.switchMemberAccount(gs.groupId, mid) }) { Text("Switch") }
-                            }
-                        }
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { repo.addAnotherMemberProfile(gs.groupId) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Claim or Add Another Member Profile on this Device")
-                }
 
                 OutlinedButton(
                     onClick = { leave = true },

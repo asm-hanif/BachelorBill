@@ -1,12 +1,10 @@
 package com.asmhanif.bachelorbill.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,18 +15,21 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,44 +45,40 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asmhanif.bachelorbill.BillApp
+import com.asmhanif.bachelorbill.auth.AuthManager
 import com.asmhanif.bachelorbill.core.JoinCode
 import com.asmhanif.bachelorbill.data.PersistedMeta
 import com.asmhanif.bachelorbill.data.Repository
 import com.asmhanif.bachelorbill.data.currentMonth
-import com.asmhanif.bachelorbill.sync.Permissions
 import com.asmhanif.bachelorbill.sync.SyncStatus
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AppRoot(app: BillApp, link: String?, onLinkHandled: () -> Unit) {
-    val ctx = LocalContext.current
     val repo = app.repo
     val meta by repo.meta.collectAsStateWithLifecycle()
     val ready by repo.ready.collectAsStateWithLifecycle()
     val states by repo.states.collectAsStateWithLifecycle()
     val status by app.sync.status.collectAsStateWithLifecycle()
 
+    var authedUser by remember { mutableStateOf<FirebaseUser?>(AuthManager.currentUser) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var permsOk by remember { mutableStateOf(Permissions.hasSync(ctx)) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permsOk = Permissions.hasSync(ctx)
-        app.startSync()
-    }
 
-    // Ask for Bluetooth/nearby (and notification) permission as soon as there is a group to sync.
-    LaunchedEffect(ready, meta.groups.size) {
-        if (ready && meta.groups.isNotEmpty()) {
-            if (Permissions.hasSync(ctx)) { permsOk = true; app.startSync() } else launcher.launch(Permissions.all())
-        }
-    }
     LaunchedEffect(link) { if (link != null) adding = true }
+
+    if (authedUser == null) {
+        AuthScreen(onAuthSuccess = { user -> authedUser = user })
+        return
+    }
 
     val prefill = link?.let { l -> JoinCode.parse(l)?.let { JoinCode.format(it) } }
     val active = meta.active?.let { states[it] }
+    val savedName = AuthManager.getDisplayName().ifBlank { meta.myName }
 
     when {
         !ready -> Splash()
         meta.groups.isEmpty() || adding -> WelcomeScreen(
-            savedName = meta.myName,
+            savedName = savedName,
             prefillCode = prefill,
             canCancel = meta.groups.isNotEmpty(),
             onCreate = { g, n -> repo.createGroup(g, n); adding = false; onLinkHandled() },
@@ -90,7 +87,7 @@ fun AppRoot(app: BillApp, link: String?, onLinkHandled: () -> Unit) {
         )
         active == null -> Splash()
         active.myId == null -> FinishJoinScreen(
-            gs = active, status = status, myName = meta.myName,
+            gs = active, status = status, myName = savedName,
             onClaim = { repo.claimMember(active.groupId, it) },
             onNew = { repo.joinAsNew(active.groupId, it) },
             onLeave = { repo.leaveGroup(active.groupId) },
@@ -103,9 +100,11 @@ fun AppRoot(app: BillApp, link: String?, onLinkHandled: () -> Unit) {
         else -> MainScaffold(
             app = app, gs = active, meta = meta, status = status,
             groupNames = meta.groups.associate { Repository.groupIdOf(it) to (states[Repository.groupIdOf(it)]?.name ?: it.name.ifBlank { "Group" }) },
-            permsOk = permsOk,
-            requestPerms = { launcher.launch(Permissions.all()) },
             onAddGroup = { adding = true },
+            onLogOut = {
+                AuthManager.signOut()
+                authedUser = null
+            }
         )
     }
 }
@@ -125,15 +124,14 @@ private fun MainScaffold(
     meta: PersistedMeta,
     status: SyncStatus,
     groupNames: Map<String, String>,
-    permsOk: Boolean,
-    requestPerms: () -> Unit,
     onAddGroup: () -> Unit,
+    onLogOut: () -> Unit,
 ) {
     val repo = app.repo
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
 
-    // Admin devices roll the fixed costs over into each new month automatically.
     LaunchedEffect(gs.groupId, gs.isAdmin, gs.synced) {
         if (gs.isAdmin && gs.synced) repo.ensureMonth(gs.groupId, currentMonth())
     }
@@ -159,8 +157,14 @@ private fun MainScaffold(
                                 onClick = { repo.setActive(id); menu = false },
                             )
                         }
+                        DropdownMenuItem(text = { Text("My Profile") }, onClick = { menu = false; showProfileDialog = true })
                         DropdownMenuItem(text = { Text("Create / join another group") }, onClick = { menu = false; onAddGroup() })
                         DropdownMenuItem(text = { Text("Sync now") }, onClick = { menu = false; app.sync.syncNow() })
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Log Out", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menu = false; onLogOut() }
+                        )
                     }
                 },
             )
@@ -200,4 +204,82 @@ private fun MainScaffold(
             }
         }
     }
+
+    if (showProfileDialog) {
+        ProfileDialog(
+            gs = gs,
+            repo = repo,
+            onDismiss = { showProfileDialog = false },
+            onLogOut = {
+                showProfileDialog = false
+                onLogOut()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileDialog(
+    gs: com.asmhanif.bachelorbill.data.GroupState,
+    repo: Repository,
+    onDismiss: () -> Unit,
+    onLogOut: () -> Unit,
+) {
+    val email = AuthManager.getEmailOrPhone()
+    val initialName = AuthManager.getDisplayName()
+    var name by remember { mutableStateOf(initialName) }
+    var resetStatus by remember { mutableStateOf<String?>(null) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("My Account Profile") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                KeyValue("Account", email)
+                KeyValue("Group Role", if (gs.isAdmin) "Admin / Co-Admin" else "Member")
+
+                TextInput(name, { name = it; nameError = null }, "Display Name")
+                nameError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+
+                OutlinedButton(
+                    onClick = {
+                        if (repo.isNameTaken(gs.groupId, name, gs.myId)) {
+                            nameError = "A member named '$name' already exists in this group. Names must be unique."
+                        } else {
+                            AuthManager.updateDisplayName(name, onSuccess = {}, onError = {})
+                            repo.setMyName(gs.groupId, name)
+                            resetStatus = "Profile updated successfully!"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Save Display Name") }
+
+                OutlinedButton(
+                    onClick = {
+                        AuthManager.forgotPassword(
+                            email,
+                            onSuccess = { resetStatus = it },
+                            onError = { resetStatus = it }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Reset Password") }
+
+                resetStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                OutlinedButton(
+                    onClick = onLogOut,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Log Out", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
