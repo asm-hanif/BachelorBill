@@ -1,0 +1,29 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // One document per operation: groups_v2/{groupId}/ops/{origin}_{sequence}
+    //  o = origin, s = sequence, u = writer's Firebase uid, p = payload sealed with the group's secret key.
+    // Documents can only be created (never changed or deleted), and the writer uid must be the signed-in user,
+    // so nobody can write on behalf of somebody else. The payload is unreadable without the join code.
+    match /groups_v2/{groupId}/ops/{opId} {
+      allow read: if request.auth != null;
+
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['o', 's', 'u', 'p'])
+        && request.resource.data.keys().hasAll(['o', 's', 'u', 'p'])
+        && request.resource.data.u == request.auth.uid
+        && request.resource.data.o is string
+        && request.resource.data.s is int
+        && request.resource.data.p is string
+        && request.resource.data.p.size() < 20000
+        && opId == request.resource.data.o + '_' + string(request.resource.data.s);
+
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
