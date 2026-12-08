@@ -1,4 +1,0 @@
-#Wed Dec 02 12:58:22 BDT 2026
-base.0=E\:\\BachelorBill\\app\\build\\intermediates\\dex\\debugAndroidTest\\mergeProjectDexDebugAndroidTest\\0\\classes.dex
-path.0=0/classes.dex
-renamed.0=classes.dex
