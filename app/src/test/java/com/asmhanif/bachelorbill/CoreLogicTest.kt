@@ -126,10 +126,8 @@ fun fold_identity_join_and_permissions() {
     // someone forges an admin op using the admin's member id but their own uid: rejected
     ops += op("uB", "adm", Keys.member("bob"), Member("Bob", status = STATUS_APPROVED, uid = "uB"))
     ops += op("uB", "adm", Keys.CFG, Config("Hacked"))
-    // carol asks to join with bob's name: rejected (names are unique)
-    ops += op("uC", "carol", Keys.member("carol"), Member("bob", status = STATUS_PENDING, uid = "uC"))
-    // carol joins properly
-    ops += op("uC", "carol2", Keys.member("carol2"), Member("Carol", status = STATUS_PENDING, uid = "uC"))
+    // carol asks to join using bob's name: a pending request may carry a taken name, it must not be lost
+    ops += op("uC", "carol2", Keys.member("carol2"), Member("bob", status = STATUS_PENDING, uid = "uC"))
     // carol again with a second member id for the same uid: rejected
     ops += op("uC", "carol3", Keys.member("carol3"), Member("Carol Two", status = STATUS_PENDING, uid = "uC"))
     // admin approves bob: accepted
@@ -171,7 +169,7 @@ fun fold_identity_join_and_permissions() {
     check("second group creator rejected", mem("evil") == null)
     check("bob joined, approved by admin, renamed, promoted", mem("bob")!!.status == STATUS_APPROVED && mem("bob")!!.name == "Bobby" && mem("bob")!!.role == ROLE_ADMIN)
     check("bob's uid binding never changed", mem("bob")!!.uid == "uB")
-    check("duplicate name join rejected", mem("carol") == null)
+    check("pending request with a taken name is kept (not silently lost)", mem("carol2") != null)
     check("one member per uid", mem("carol3") == null)
     check("carol approved after reconsideration, then left", mem("carol2")!!.status == STATUS_APPROVED && !mem("carol2")!!.active)
     check("self re-activation rejected", !mem("carol2")!!.active)
@@ -196,11 +194,36 @@ fun fold_identity_join_and_permissions() {
     }
     check("300 random arrival orders converge to the same state", conv)
 
-    // ---------- a join op older than the group's first op (device clock behind) is rejected: clients send it only after syncing ----------
+    // ---------- a join request is valid even if the joiner's clock is behind the creator's (sent instantly, before any download) ----------
     val skew = listOf(
         Op("dev-uB", 1, 5, 0, "bob", Keys.member("bob"), enc(Member("Bob", status = STATUS_PENDING, uid = "uB")), "uB"),
         Op("dev-uA", 1, 10, 0, "adm", Keys.member("adm"), enc(Member("Admin", ROLE_ADMIN, isCreator = true, uid = "uA")), "uA"),
+        Op("dev-uA", 2, 11, 0, "adm", Keys.CFG, enc(Config("Mess")), "uA"),
+        // the admin saw the request (clock moves past it) and approves
+        Op("dev-uA", 3, 12, 0, "adm", Keys.member("bob"), enc(Member("Bob", status = STATUS_APPROVED, uid = "uB")), "uA"),
     )
-    check("join op sorted before creation is dropped (so it must be sent after the first sync)", Fold.run(skew, reader)[Keys.member("bob")] == null)
+    val sk = Fold.run(skew, reader)
+    check("join op stamped before creation is accepted", (sk[Keys.member("bob")]?.d?.let { reg[it] as Member })?.status == STATUS_APPROVED)
+    check("creator and settings survive that ordering", sk.containsKey(Keys.member("adm")) && sk.containsKey(Keys.CFG))
+    val skewOnlyJoin = Fold.run(skew.take(2), reader)
+    check("...and shows up as pending for the admin", (skewOnlyJoin[Keys.member("bob")]?.d?.let { reg[it] as Member })?.status == STATUS_PENDING)
+    check("join request alone (group data missing) is not a group", Fold.run(skew.take(1), reader).isEmpty())
+    var skewConv = true
+    repeat(50) { if (Fold.run(skew.shuffled(Random(it)), reader).keys != sk.keys) skewConv = false }
+    check("skewed ops converge in any order", skewConv)
+
+    // ---------- names: unique among approved members; a pending request with a taken name can still be approved once renamed ----------
+    val nm = listOf(
+        Op("dev-uA", 1, 1, 0, "adm", Keys.member("adm"), enc(Member("Admin", ROLE_ADMIN, isCreator = true, uid = "uA")), "uA"),
+        Op("dev-uA", 2, 2, 0, "adm", Keys.CFG, enc(Config("Mess")), "uA"),
+        Op("dev-uS", 1, 3, 0, "sam", Keys.member("sam"), enc(Member("Sam", status = STATUS_PENDING, uid = "uS")), "uS"),
+        Op("dev-uA", 3, 4, 0, "adm", Keys.member("sam"), enc(Member("Sam", status = STATUS_APPROVED, uid = "uS")), "uA"),
+        Op("dev-uT", 1, 5, 0, "tom", Keys.member("tom"), enc(Member("sam", status = STATUS_PENDING, uid = "uT")), "uT"),
+        Op("dev-uA", 4, 6, 0, "adm", Keys.member("tom"), enc(Member("sam", status = STATUS_APPROVED, uid = "uT")), "uA"),
+    )
+    val n1 = Fold.run(nm, reader)
+    check("duplicate-name request accepted as pending", (n1[Keys.member("tom")]?.d?.let { reg[it] as Member })?.status == STATUS_PENDING)
+    val n2 = Fold.run(nm + Op("dev-uA", 5, 7, 0, "adm", Keys.member("tom"), enc(Member("sam (2)", status = STATUS_APPROVED, uid = "uT")), "uA"), reader)
+    check("approved once renamed", (n2[Keys.member("tom")]?.d?.let { reg[it] as Member })?.status == STATUS_APPROVED)
 }
 }

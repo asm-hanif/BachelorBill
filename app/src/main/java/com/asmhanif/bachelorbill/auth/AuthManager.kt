@@ -1,6 +1,9 @@
 package com.asmhanif.bachelorbill.auth
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Patterns
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.UserProfileChangeRequest
@@ -142,6 +145,18 @@ object AuthManager {
 
     fun signOut() {
         auth.signOut()
+    }
+
+    /**
+     * Signs out, but first gives changes that are still being sent to the cloud (for example a join request that
+     * was created a second ago) up to 6 seconds to arrive. Whatever has not arrived stays on the phone and is sent
+     * the next time this account logs in.
+     */
+    fun signOutSafely() {
+        var done = false
+        val finish = { if (!done) { done = true; auth.signOut() } }
+        FirebaseFirestore.getInstance().waitForPendingWrites().addOnCompleteListener { finish() }
+        Handler(Looper.getMainLooper()).postDelayed({ finish() }, 6000)
     }
 
     private fun parseAuthError(e: Exception): String {

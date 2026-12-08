@@ -31,7 +31,15 @@ interface SyncListener {
     fun onState(connected: Boolean, error: String?)
     /** Data was exchanged with the server. */
     fun onActivity()
+    /** What the cloud holds for one group, as seen by this phone. */
+    fun onGroupInfo(groupId: String, info: GroupCloudInfo)
 }
+
+/**
+ * [docs]: records the cloud holds for the group; [unreadable]: records that could not be opened with the group's key;
+ * [pendingWrites]: this phone still has changes that the server has not confirmed; [fromServer]: the server answered.
+ */
+data class GroupCloudInfo(val docs: Int, val unreadable: Int, val pendingWrites: Boolean, val fromServer: Boolean)
 
 /**
  * Cloud sync over Firebase Firestore. Every group has a collection `groups_v2/{groupId}/ops` where each op is
@@ -47,7 +55,7 @@ class FirebaseTransport(
     private val repo: Repository,
     private val listener: SyncListener,
 ) {
-    private class Reg { var registration: ListenerRegistration? = null; var uploadedMissing = false }
+    private class Reg { var registration: ListenerRegistration? = null; var uploadedMissing = false; var unreadable = 0 }
 
     private val db by lazy { FirebaseFirestore.getInstance() }
     private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
@@ -59,10 +67,18 @@ class FirebaseTransport(
     private val serverOk = HashMap<String, Boolean>()
     private val failures = HashMap<String, Int>()
     private val uploaded = HashSet<String>()
+    /** Ids of the records the cloud (or this phone's pending writes) already holds, per group. */
+    private val cloudIds = HashMap<String, HashSet<String>>()
     private var running = false
     private var networkUp = true
     private var lastError: String? = null
     private var currentUid: String? = null
+
+    // The account's own list of groups (users/{uid}/user_groups): brings groups back after a log-out as somebody
+    // else, a reinstall, or on a second phone.
+    private var userGroupsReg: ListenerRegistration? = null
+    private val registrySent = HashSet<String>()
+    private val forgotten = HashSet<String>()
 
     private val authListener = FirebaseAuth.AuthStateListener { a ->
         synchronized(lock) {
@@ -132,17 +148,75 @@ class FirebaseTransport(
     // ------------------------------------------------------------------ listeners
 
     private fun detachAll() {
+        userGroupsReg?.remove()
+        userGroupsReg = null
+        registrySent.clear()
         regs.values.forEach { it.registration?.remove() }
         regs.clear()
         serverOk.clear()
+        cloudIds.clear()
+    }
+
+    /** The phone dropped a group (leave / remove): also drop it from the account's cloud list so it does not come back. */
+    fun forgetGroup(groupId: String) {
+        val uid = AuthManager.uid ?: return
+        synchronized(lock) {
+            forgotten.add(groupId)
+            registrySent.remove(groupId)
+        }
+        db.collection("users").document(uid).collection("user_groups").document(groupId).delete()
+            .addOnFailureListener { Log.w(TAG, "Could not remove group from the account list: ${it.message}") }
     }
 
     private fun reconcile() {
-        if (AuthManager.uid == null) { detachAll(); publish(); return }
+        val uid = AuthManager.uid
+        if (uid == null) { detachAll(); publish(); return }
         val wanted = repo.secrets().associateBy { it.groupId }
         for (id in regs.keys.toList()) if (id !in wanted) { regs.remove(id)?.registration?.remove(); serverOk.remove(id) }
         for ((id, secret) in wanted) if (id !in regs) attach(id, secret)
+        syncAccountGroups(uid, wanted.values.toList())
         publish()
+    }
+
+    private fun syncAccountGroups(uid: String, secrets: List<GroupSecret>) {
+        val ref = db.collection("users").document(uid).collection("user_groups")
+
+        for (secret in secrets) {
+            forgotten.remove(secret.groupId) // joined again after leaving
+            if (registrySent.add(secret.groupId)) {
+                ref.document(secret.groupId).set(mapOf("code" to secret.code, "groupId" to secret.groupId))
+                    .addOnFailureListener { e ->
+                        Log.w(TAG, "Could not save group in the account list: ${e.message}")
+                        synchronized(lock) { registrySent.remove(secret.groupId) }
+                    }
+            }
+        }
+
+        if (userGroupsReg == null) {
+            var reg: ListenerRegistration? = null
+            reg = ref.addSnapshotListener { snap, err ->
+                if (err != null) {
+                    Log.w(TAG, "Account group list problem: ${err.message}")
+                    synchronized(lock) {
+                        if (userGroupsReg !== reg) return@synchronized
+                        userGroupsReg?.remove()
+                        userGroupsReg = null
+                    }
+                    scope.launch { delay(30_000L); refresh() }
+                    return@addSnapshotListener
+                }
+                if (snap == null || AuthManager.uid != uid) return@addSnapshotListener
+                val have = repo.secrets().map { it.groupId }.toSet()
+                for (change in snap.documentChanges) {
+                    if (change.type == DocumentChange.Type.REMOVED) continue
+                    val code = change.document.getString("code") ?: continue
+                    val gid = change.document.getString("groupId") ?: change.document.id
+                    val skip = synchronized(lock) { gid in forgotten }
+                    if (gid !in have && !skip) repo.restoreGroup(code)
+                }
+            }
+            userGroupsReg = reg
+        }
     }
 
     private fun col(groupId: String) = db.collection(COLLECTION).document(groupId).collection("ops")
@@ -155,9 +229,11 @@ class FirebaseTransport(
             if (snap == null) return@addSnapshotListener
 
             val incoming = ArrayList<Op>()
+            var bad = 0
             for (change in snap.documentChanges) {
                 if (change.type == DocumentChange.Type.ADDED || change.type == DocumentChange.Type.MODIFIED) {
-                    parse(secret, change.document)?.let { incoming.add(it) }
+                    val op = parse(secret, change.document)
+                    if (op != null) incoming.add(op) else bad++
                 }
             }
             if (incoming.isNotEmpty()) scope.launch { repo.receive(groupId, incoming) }
@@ -165,14 +241,14 @@ class FirebaseTransport(
             val fromServer = !snap.metadata.isFromCache
             synchronized(lock) {
                 if (regs[groupId] !== reg) return@synchronized
+                reg.unreadable += bad
+                cloudIds.getOrPut(groupId) { HashSet() }.apply { for (c in snap.documentChanges) if (c.type != DocumentChange.Type.REMOVED) add(c.document.id) }
+                listener.onGroupInfo(groupId, GroupCloudInfo(snap.size(), reg.unreadable, snap.metadata.hasPendingWrites(), fromServer))
                 serverOk[groupId] = fromServer
+                uploadMissing(groupId, snap.documents.map { it.id }.toSet())
                 if (fromServer) {
                     failures.remove(groupId)
                     lastError = null
-                    if (!reg.uploadedMissing) {
-                        reg.uploadedMissing = true
-                        uploadMissing(groupId, snap.documents.map { it.id }.toSet())
-                    }
                 }
                 publish()
             }
@@ -225,21 +301,24 @@ class FirebaseTransport(
     private fun uploadMissing(groupId: String, inCloud: Set<String>) {
         val st = repo.store(groupId) ?: return
         val missing = st.index.all().filter { it.o == st.origin && it.u == AuthManager.uid && docId(it) !in inCloud }
-        if (missing.isNotEmpty()) upload(groupId, missing)
+        if (missing.isNotEmpty()) upload(groupId, missing, forceRetry = true)
     }
 
     private fun docId(op: Op) = "${op.o}_${op.s}"
 
     /** Writes ops to the cloud. Firestore keeps unsent writes on disk and retries them until they are accepted. */
-    fun upload(groupId: String, ops: List<Op>) {
+    fun upload(groupId: String, ops: List<Op>, forceRetry: Boolean = false) {
         if (ops.isEmpty()) return
         val st = repo.store(groupId) ?: return
         val c = col(groupId)
         for (op in ops) {
             val id = docId(op)
             if (op.u.isEmpty()) continue
-            val first = synchronized(lock) { uploaded.add("$groupId/$id") }
-            if (!first) continue // already sent (or being sent)
+            val first = synchronized(lock) {
+                if (forceRetry) uploaded.remove("$groupId/$id")
+                uploaded.add("$groupId/$id")
+            }
+            if (!first && !forceRetry) continue // already sent (or being sent)
             val data = mapOf(
                 "o" to op.o,
                 "s" to op.s,
@@ -251,8 +330,10 @@ class FirebaseTransport(
                 .addOnFailureListener { e ->
                     Log.e(TAG, "Failed to upload op $id: ${e.message}", e)
                     synchronized(lock) {
-                        uploaded.remove("$groupId/$id") // allows a retry on the next listener start
                         val denied = (e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        // Records are create-only: a refusal for one the cloud already has is just a duplicate, not a problem.
+                        if (denied && cloudIds[groupId]?.contains(id) == true) return@synchronized
+                        uploaded.remove("$groupId/$id") // allows a retry on the next listener start
                         lastError = if (denied) DENIED_MESSAGE else "Upload failed: ${e.message}"
                         publish()
                     }

@@ -42,6 +42,7 @@ fun WelcomeScreen(
     onCreate: (groupName: String, myName: String) -> Unit,
     onJoin: (code: String, myName: String) -> Boolean,
     onCancel: () -> Unit,
+    onLogOut: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     var page by rememberSaveable(prefillCode) { mutableStateOf(if (prefillCode != null) WelcomePage.Join else WelcomePage.Main) }
@@ -93,8 +94,16 @@ fun WelcomeScreen(
                         enabled = myName.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Join a Group")
+                        Text("Join / Reconnect Existing Group")
                     }
+
+                    Text(
+                        "Already an Admin or Member of a group? Tap 'Join / Reconnect Existing Group' and enter your Join Code to reconnect your group and restore your Admin access automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
             }
 
@@ -147,6 +156,9 @@ fun WelcomeScreen(
         if (canCancel && page == WelcomePage.Main) {
             TextButton(onClick = onCancel) { Text("Back to my groups") }
         }
+        if (onLogOut != null && page == WelcomePage.Main) {
+            TextButton(onClick = onLogOut) { Text("Log out of account", color = MaterialTheme.colorScheme.error) }
+        }
     }
 }
 
@@ -161,6 +173,7 @@ fun FinishJoinScreen(
     myName: String,
     onRequest: (String) -> String?,
     onLeave: () -> Unit,
+    onLogOut: (() -> Unit)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(myName) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -173,40 +186,39 @@ fun FinishJoinScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (!gs.synced) {
-            Text("Joining the group…", style = MaterialTheme.typography.headlineSmall)
-            CircularProgressIndicator()
-            Text(
-                "Downloading the group's data from the cloud. This needs an internet connection.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(syncLabel(status), style = MaterialTheme.typography.labelLarge)
-            status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        } else {
-            Text("Join ${gs.name}", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Your request will be sent to the group admins. You get access as soon as one of them approves it.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextInput(name, { name = it; error = null }, "Your name")
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            Button(
-                onClick = {
-                    val err = onRequest(name.trim())
-                    error = err
-                    sending = err == null
-                },
-                enabled = name.isNotBlank() && !sending,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(if (sending) "Sending…" else "Send join request") }
-        }
+        Text("Join ${gs.name}", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Your request will be sent to the group admins right away. You get access as soon as one of them approves it, even if you log out in the meantime.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextInput(name, { name = it; error = null }, "Your name")
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Button(
+            onClick = {
+                val err = onRequest(name.trim())
+                error = err
+                sending = err == null
+            },
+            enabled = name.isNotBlank() && !sending,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (sending) "Sending…" else "Send join request") }
+        Text(syncLabel(status), style = MaterialTheme.typography.labelLarge)
+        status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         TextButton(onClick = onLeave) { Text("Cancel") }
+        if (onLogOut != null) TextButton(onClick = onLogOut) { Text("Log out", color = MaterialTheme.colorScheme.error) }
     }
 }
 
 /** Shown to somebody whose request was declined, or who was switched off by an admin. */
 @Composable
-fun BlockedScreen(title: String, text: String, onLeave: () -> Unit) {
+fun BlockedScreen(
+    title: String,
+    text: String,
+    onLeave: () -> Unit,
+    otherGroups: List<Pair<String, String>> = emptyList(),
+    onOpenGroup: (String) -> Unit = {},
+    onLogOut: (() -> Unit)? = null,
+) {
     Column(
         Modifier
             .fillMaxSize()
@@ -219,7 +231,9 @@ fun BlockedScreen(title: String, text: String, onLeave: () -> Unit) {
         AppLogo(80.dp)
         Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        otherGroups.forEach { (id, name) -> OutlinedButton(onClick = { onOpenGroup(id) }) { Text("Open $name") } }
         Button(onClick = onLeave) { Text("Remove this group from my phone") }
+        if (onLogOut != null) TextButton(onClick = onLogOut) { Text("Log out", color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -227,7 +241,12 @@ fun BlockedScreen(title: String, text: String, onLeave: () -> Unit) {
 fun PendingApprovalScreen(
     gs: GroupState,
     status: SyncStatus,
+    requestSent: Boolean = true,
+    otherGroups: List<Pair<String, String>> = emptyList(),
+    onOpenGroup: (String) -> Unit = {},
+    onAddGroup: () -> Unit = {},
     onLeave: () -> Unit,
+    onLogOut: (() -> Unit)? = null,
 ) {
     Column(
         Modifier
@@ -239,17 +258,55 @@ fun PendingApprovalScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         AppLogo(80.dp)
-        Text("Waiting for Admin Approval", style = MaterialTheme.typography.headlineSmall)
-        StatusBadge("Join Request Sent", PendingAmberBg, PendingAmber)
-        Text(
-            "Your request to join \"${gs.name}\" has been sent to the group admins.\n" +
-                "Once an admin approves your request on their device, your app will automatically unlock.",
-            textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (requestSent) {
+            Text("Waiting for Admin Approval", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            StatusBadge("Join Request Sent", PendingAmberBg, PendingAmber)
+            Text(
+                (if (gs.synced) "Your request to join \"${gs.name}\" has been sent to the group admins.\n" else "Your join request has been sent to the group admins.\n") +
+                    "You do not need to keep the app open: when an admin approves it, the group is yours the next time you open the app. " +
+                    "If you are online it unlocks by itself the moment they approve.",
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text("Opening your group…", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text(
+                "Getting your group's data from the cloud.",
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         CircularProgressIndicator()
         Text(syncLabel(status), style = MaterialTheme.typography.labelMedium)
-        OutlinedButton(onClick = onLeave) { Text("Cancel request / Leave group") }
+        if (requestSent) {
+            val delivered = status.groups[gs.groupId]?.let { it.fromServer && !it.pendingWrites } == true
+            Text(
+                if (delivered) "✓ Delivered to the cloud: the admins can see it now." else "Saving your request… it is stored on this phone and is delivered as soon as there is internet.",
+                style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+            )
+        }
+        status.error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+        cloudHint(status, gs)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+        otherGroups.forEach { (id, name) -> OutlinedButton(onClick = { onOpenGroup(id) }) { Text("Open $name") } }
+        OutlinedButton(onClick = onAddGroup) { Text("Create / join another group") }
+        OutlinedButton(onClick = onLeave) { Text(if (requestSent) "Cancel request / Leave group" else "Remove this group from my phone") }
+        if (onLogOut != null) TextButton(onClick = onLogOut) { Text("Log out", color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** One plain sentence about what the cloud holds for this group (helps find out why a group does not open). */
+fun cloudHint(s: SyncStatus, gs: GroupState): String? {
+    if (gs.isAdmin) return null
+    val info = s.groups[gs.groupId] ?: return null
+    return when {
+        !info.fromServer -> null
+        info.docs == 0 ->
+            "The cloud has no data for this join code yet. Check the code, and ask the admin to open the app once with internet so the group is uploaded."
+        info.unreadable > 0 && info.unreadable >= info.docs ->
+            "The cloud has data for this code but it could not be opened. Check that the code is exactly the one the admin shows."
+        else -> null
     }
 }
 

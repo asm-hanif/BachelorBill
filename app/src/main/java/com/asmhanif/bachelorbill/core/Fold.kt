@@ -19,8 +19,11 @@ interface EntityReader {
  *  - market expenses : any member adds; only an admin or the adder edits/deletes
  *  - joining : a user can only ever create their own member entry, and only as a PENDING plain member;
  *              an admin approves/rejects it. A member can rename themself or leave (deactivate), nothing else.
+ *              A join request is valid no matter what the joiner's clock says and without the joiner having
+ *              downloaded anything first, so it can be sent the moment the code is entered.
  *  - the first member of a group is its creator and admin; the creator and the last admin can never lose admin
- *  - member names are unique among active, non-rejected members
+ *  - member names are unique among APPROVED active members. A pending request may carry a name that is already
+ *    taken (the admin's approval renames it, e.g. "Rahim (2)"), so such a request is never silently lost.
  */
 object Fold {
     fun run(ops: Collection<Op>, reader: EntityReader): Map<String, Op> {
@@ -35,11 +38,26 @@ object Fold {
         fun isMember(op: Op) = live(actor(op))
         fun adminCount() = members.values.count { adminM(it) }
         fun nameFree(id: String, name: String) = members.none { (mid, m) ->
-            mid != id && m.active && m.status != STATUS_REJECTED && m.name.trim().equals(name.trim(), ignoreCase = true)
+            mid != id && live(m) && m.name.trim().equals(name.trim(), ignoreCase = true)
         }
-        fun nameOk(id: String, m: Member) = !(m.active && m.status != STATUS_REJECTED) || nameFree(id, m.name)
+        fun nameOk(id: String, m: Member) = !live(m) || nameFree(id, m.name)
 
-        for (op in ops.sortedWith(OP_ORDER)) {
+        fun isCreatorEntry(op: Op): Boolean {
+            if (!op.k.startsWith("m:") || op.u.isEmpty()) return false
+            val nm = op.d?.let { reader.member(it) } ?: return false
+            return op.a == op.k.substring(2) && nm.uid == op.u && nm.name.isNotBlank() && nm.role == ROLE_ADMIN &&
+                nm.active && nm.status == STATUS_APPROVED && nm.isCreator
+        }
+
+        // The group's creation entry always comes first. A phone whose clock is behind the creator's can then
+        // still have its join request (stamped "earlier") accepted instead of dropped.
+        val sorted = ops.sortedWith(OP_ORDER)
+        val creatorAt = sorted.indexOfFirst { isCreatorEntry(it) }
+        val ordered = if (creatorAt > 0) {
+            ArrayList<Op>(sorted.size).also { l -> l.add(sorted[creatorAt]); sorted.forEachIndexed { i, o -> if (i != creatorAt) l.add(o) } }
+        } else sorted
+
+        for (op in ordered) {
             val k = op.k
             val ok: Boolean = when {
                 k == Keys.CFG -> isAdmin(op) && op.d != null
@@ -58,7 +76,7 @@ object Fold {
                         ex == null ->
                             op.a == id && nm.uid == op.u && members.values.none { it.uid == op.u } &&
                                 nm.role == ROLE_MEMBER && nm.active && nm.status == STATUS_PENDING &&
-                                nm.minMeals == null && !nm.isCreator && nameFree(id, nm.name)
+                                nm.minMeals == null && !nm.isCreator
                         // identity and creator flag can never change
                         nm.uid != ex.uid || nm.isCreator != ex.isCreator -> false
                         isAdmin(op) -> {
@@ -76,7 +94,7 @@ object Fold {
 
                 k.startsWith("meal:") -> {
                     val mid = k.split(":").getOrNull(1)
-                    op.d != null && mid != null && isMember(op) && (op.a == mid || isAdmin(op)) && live(members[mid])
+                    mid != null && isMember(op) && (op.a == mid || isAdmin(op)) && members[mid] != null
                 }
 
                 k.startsWith("x:") -> {

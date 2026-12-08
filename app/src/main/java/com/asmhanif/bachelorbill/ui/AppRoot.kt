@@ -71,53 +71,83 @@ fun AppRoot(app: BillApp, link: String?, onLinkHandled: () -> Unit) {
         AuthScreen(onAuthSuccess = { })
         return
     }
-    // Make this phone's data belong to the signed-in account (data of a different account is wiped).
+    // Load the signed-in account's own data (every account keeps its own copy; nothing is deleted).
     LaunchedEffect(uid) { repo.adoptUser(uid) }
 
     val prefill = link?.let { l -> JoinCode.parse(l)?.let { JoinCode.format(it) } }
     val active = meta.active?.let { states[it] }
     val savedName = AuthManager.getDisplayName()
 
-    when {
-        !ready || meta.ownerUid != uid -> Splash()
-        meta.groups.isEmpty() || adding -> WelcomeScreen(
+    val grp = active
+    when (rootScreen(ready, meta.ownerUid == uid, meta, adding, active)) {
+        RootScreen.Splash -> Splash()
+        RootScreen.Welcome -> WelcomeScreen(
             savedName = savedName,
             prefillCode = prefill,
             canCancel = meta.groups.isNotEmpty(),
             onCreate = { g, n -> repo.createGroup(g, n); adding = false; onLinkHandled() },
             onJoin = { code, n -> repo.joinGroup(code, n).also { ok -> if (ok) { adding = false; onLinkHandled() } } },
             onCancel = { adding = false; onLinkHandled() },
+            onLogOut = { AuthManager.signOutSafely() },
         )
-        active == null -> Splash()
-        active.me == null -> FinishJoinScreen(
-            gs = active, status = status,
-            myName = meta.groups.firstOrNull { Repository.groupIdOf(it) == active.groupId }?.joinName?.ifBlank { null } ?: savedName,
-            onRequest = { repo.requestToJoin(active.groupId, it) },
-            onLeave = { repo.leaveGroup(active.groupId) },
+        RootScreen.FinishJoin -> FinishJoinScreen(
+            gs = grp!!, status = status,
+            myName = meta.groups.firstOrNull { Repository.groupIdOf(it) == grp.groupId }?.joinName?.ifBlank { null } ?: savedName,
+            onRequest = { repo.requestToJoin(grp.groupId, it) },
+            onLeave = { repo.leaveGroup(grp.groupId) },
+            onLogOut = { AuthManager.signOutSafely() },
         )
-        active.isRejected -> BlockedScreen(
+        RootScreen.WaitingForGroup -> PendingApprovalScreen(
+            gs = grp!!, status = status,
+            requestSent = meta.groups.firstOrNull { Repository.groupIdOf(it) == grp.groupId }?.memberId != null,
+            otherGroups = otherGroups(meta, states, grp.groupId),
+            onOpenGroup = { repo.setActive(it) },
+            onAddGroup = { adding = true },
+            onLeave = { repo.leaveGroup(grp.groupId) },
+            onLogOut = { AuthManager.signOutSafely() },
+        )
+        RootScreen.Rejected -> BlockedScreen(
             title = "Join request declined",
-            text = "An admin of \"${active.name}\" declined your request. Ask them to reconsider it, or remove the group from your phone.",
-            onLeave = { repo.leaveGroup(active.groupId) },
+            text = "An admin of \"${grp!!.name}\" declined your request. Ask them to reconsider it, or remove the group from your phone.",
+            onLeave = { repo.leaveGroup(grp.groupId) },
+            otherGroups = otherGroups(meta, states, grp.groupId),
+            onOpenGroup = { repo.setActive(it) },
+            onLogOut = { AuthManager.signOutSafely() },
         )
-        active.isDeactivated -> BlockedScreen(
+        RootScreen.Deactivated -> BlockedScreen(
             title = "You are no longer active",
-            text = "An admin switched you off in \"${active.name}\". Ask an admin to switch you back on, or remove the group from your phone.",
-            onLeave = { repo.leaveGroup(active.groupId) },
+            text = "An admin switched you off in \"${grp!!.name}\". Ask an admin to switch you back on, or remove the group from your phone.",
+            onLeave = { repo.leaveGroup(grp.groupId) },
+            otherGroups = otherGroups(meta, states, grp.groupId),
+            onOpenGroup = { repo.setActive(it) },
+            onLogOut = { AuthManager.signOutSafely() },
         )
-        !active.isApproved -> PendingApprovalScreen(
-            gs = active,
+        RootScreen.PendingApproval -> PendingApprovalScreen(
+            gs = grp!!,
             status = status,
-            onLeave = { repo.leaveGroup(active.groupId) },
+            requestSent = true,
+            otherGroups = otherGroups(meta, states, grp.groupId),
+            onOpenGroup = { repo.setActive(it) },
+            onAddGroup = { adding = true },
+            onLeave = { repo.leaveGroup(grp.groupId) },
+            onLogOut = { AuthManager.signOutSafely() },
         )
-        else -> MainScaffold(
-            app = app, gs = active, meta = meta, status = status,
+        RootScreen.Main -> MainScaffold(
+            app = app, gs = grp!!, meta = meta, status = status,
             groupNames = meta.groups.associate { Repository.groupIdOf(it) to (states[Repository.groupIdOf(it)]?.name ?: it.name.ifBlank { "Group" }) },
             onAddGroup = { adding = true },
-            onLogOut = { AuthManager.signOut() }
+            onLogOut = { AuthManager.signOutSafely() }
         )
     }
 }
+
+/** The other groups on this phone (id to name), so somebody waiting in one group can still open another. */
+private fun otherGroups(meta: PersistedMeta, states: Map<String, com.asmhanif.bachelorbill.data.GroupState>, current: String): List<Pair<String, String>> =
+    meta.groups.mapNotNull { g ->
+        val id = Repository.groupIdOf(g)
+        if (id.isEmpty() || id == current) null
+        else id to (states[id]?.name ?: g.name.ifBlank { "Group" })
+    }
 
 @Composable
 private fun Splash() {

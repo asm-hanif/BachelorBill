@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import com.asmhanif.bachelorbill.data.Repository
@@ -123,7 +124,7 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
         // ---------------------------------------------------------------- members
         item {
             Section("Members (${gs.activeMembers.size} active)") {
-                gs.approvedMembers.entries.sortedBy { it.value.name.lowercase() }.forEach { (id, m) ->
+                gs.activeMembers.entries.sortedBy { it.value.name.lowercase() }.forEach { (id, m) ->
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = gs.isAdmin) { memberDialog = id },
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +133,7 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                             Text(m.name + if (id == gs.myId) " (you)" else "", style = MaterialTheme.typography.titleSmall)
                             val min = m.minMeals
                             Text(
-                                (if (!m.active) "Inactive · " else "") + (if (min != null) "Minimum meals: $min" else "Default minimum"),
+                                if (min != null) "Minimum meals: $min" else "Default minimum",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -142,7 +143,7 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                         }
                     }
                 }
-                if (gs.isAdmin) Text("Tap a member to make them admin, set their minimum meals, or deactivate them.", style = MaterialTheme.typography.bodySmall)
+                if (gs.isAdmin) Text("Tap a member to make them admin, set their minimum meals, or remove them.", style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -155,6 +156,10 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
                 KeyValue("Status", syncLabel(status))
                 if (status.lastSync > 0) KeyValue("Last Cloud Update", DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(status.lastSync)))
                 status.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                status.groups[gs.groupId]?.let { info ->
+                    KeyValue("Records in cloud", info.docs.toString() + if (info.pendingWrites) " (changes waiting to upload)" else "")
+                }
+                cloudHint(status, gs)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Text("Group data is end-to-end sealed with your join code and synced through Firebase in real time.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { app.sync.syncNow() }, modifier = Modifier.fillMaxWidth()) { Text("Retry connection") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +196,16 @@ fun GroupTab(app: BillApp, gs: GroupState, meta: PersistedMeta, status: SyncStat
     }
 
     memberDialog?.let { id ->
-        gs.members[id]?.let { m -> MemberDialog(gs, id, m, onSave = { repo.setMember(gs.groupId, id, it) }, onDismiss = { memberDialog = null }) }
+        gs.members[id]?.let { m ->
+            MemberDialog(
+                gs = gs,
+                id = id,
+                m = m,
+                onSave = { repo.setMember(gs.groupId, id, it) },
+                onRemove = { repo.removeMember(gs.groupId, id) },
+                onDismiss = { memberDialog = null }
+            )
+        }
     }
     if (leave) ConfirmDialog(
         if (gs.isCreator) "Remove group from this phone?" else "Leave group?",
@@ -246,12 +260,20 @@ private fun SettingsSection(gs: GroupState, app: BillApp) {
 }
 
 @Composable
-private fun MemberDialog(gs: GroupState, id: String, m: Member, onSave: (Member) -> Boolean, onDismiss: () -> Unit) {
+private fun MemberDialog(
+    gs: GroupState,
+    id: String,
+    m: Member,
+    onSave: (Member) -> Boolean,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit
+) {
     var name by remember { mutableStateOf(m.name) }
     var admin by remember { mutableStateOf(m.role == ROLE_ADMIN) }
     var active by remember { mutableStateOf(m.active) }
     var min by remember { mutableStateOf(m.minMeals?.toString() ?: "") }
     var nameError by remember { mutableStateOf<String?>(null) }
+    var showRemoveDialog by remember { mutableStateOf(false) }
     val lastAdmin = m.isCreator || (m.role == ROLE_ADMIN && gs.activeMembers.values.count { it.role == ROLE_ADMIN } <= 1)
 
     AlertDialog(
@@ -269,6 +291,16 @@ private fun MemberDialog(gs: GroupState, id: String, m: Member, onSave: (Member)
                 }
                 NumberField(min, { min = it }, "Minimum meals for this member", hint = "Empty = group default, 0 = no minimum")
                 if (lastAdmin) Text(if (m.isCreator) "The Primary Admin always stays an active admin." else "This is the only admin. Make someone else admin first.", style = MaterialTheme.typography.bodySmall)
+
+                if (!lastAdmin) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    OutlinedButton(
+                        onClick = { showRemoveDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Remove member from group", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -276,11 +308,40 @@ private fun MemberDialog(gs: GroupState, id: String, m: Member, onSave: (Member)
                 enabled = name.isNotBlank(),
                 onClick = {
                     val trimmed = name.trim()
-                    val saved = onSave(m.copy(name = trimmed, role = if (admin) ROLE_ADMIN else ROLE_MEMBER, active = active, minMeals = min.toIntOrNull()))
-                    if (saved) onDismiss() else nameError = "A member named '$trimmed' already exists in this group."
+                    if (!active) {
+                        onRemove()
+                        onDismiss()
+                    } else {
+                        val saved = onSave(m.copy(name = trimmed, role = if (admin) ROLE_ADMIN else ROLE_MEMBER, active = active, minMeals = min.toIntOrNull()))
+                        if (saved) onDismiss() else nameError = "A member named '$trimmed' already exists in this group."
+                    }
                 }
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+
+    if (showRemoveDialog) {
+        AlertDialog(
+            onDismissRequest = { showRemoveDialog = false },
+            title = { Text("Remove ${m.name}?") },
+            text = {
+                Text("This member and all their meal and deposit records will be automatically erased from the group and bills.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemove()
+                        showRemoveDialog = false
+                        onDismiss()
+                    }
+                ) {
+                    Text("Remove Member", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 }

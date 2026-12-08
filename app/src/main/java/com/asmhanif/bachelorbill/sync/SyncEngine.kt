@@ -19,6 +19,8 @@ data class SyncStatus(
     val internet: Boolean = false,
     val lastSync: Long = 0L,
     val error: String? = null,
+    /** What the cloud holds per group (groupId -> info), for diagnostics on the join / pending screens. */
+    val groups: Map<String, GroupCloudInfo> = emptyMap(),
 )
 
 /** Real-time cloud sync engine powered by Firebase Firestore. */
@@ -34,6 +36,10 @@ class SyncEngine(ctx: Context, private val repo: Repository) : SyncListener {
     init {
         // Local changes are uploaded at once (Firestore queues them on disk if the phone is offline).
         repo.opSink = { groupId, ops -> firebase.upload(groupId, ops) }
+        repo.groupRemovedSink = { groupId ->
+            firebase.forgetGroup(groupId)
+            _status.update { it.copy(groups = it.groups - groupId) }
+        }
     }
 
     @Synchronized
@@ -44,7 +50,9 @@ class SyncEngine(ctx: Context, private val repo: Repository) : SyncListener {
         firebase.start()
         // The group list changes only after a group's data store exists, so listeners are never attached too early.
         watch = scope.launch {
-            repo.states.map { it.keys }.distinctUntilChanged().collect { firebase.refresh() }
+            launch { repo.states.map { it.keys }.distinctUntilChanged().collect { firebase.refresh() } }
+            // After a log-in the phone's data is handed to the account; only then can the account's groups be restored.
+            launch { repo.meta.map { it.ownerUid }.distinctUntilChanged().collect { firebase.refresh() } }
         }
     }
 
@@ -54,7 +62,7 @@ class SyncEngine(ctx: Context, private val repo: Repository) : SyncListener {
         started = false
         watch?.cancel()
         firebase.stop()
-        _status.update { SyncStatus(lastSync = it.lastSync) }
+        _status.update { SyncStatus(lastSync = it.lastSync, groups = it.groups) }
     }
 
     /** Manual "retry connection". */
@@ -66,6 +74,10 @@ class SyncEngine(ctx: Context, private val repo: Repository) : SyncListener {
 
     override fun onState(connected: Boolean, error: String?) {
         _status.update { if (!started) it else it.copy(internet = connected, error = error) }
+    }
+
+    override fun onGroupInfo(groupId: String, info: GroupCloudInfo) {
+        _status.update { if (it.groups[groupId] == info) it else it.copy(groups = it.groups + (groupId to info)) }
     }
 
     override fun onActivity() {

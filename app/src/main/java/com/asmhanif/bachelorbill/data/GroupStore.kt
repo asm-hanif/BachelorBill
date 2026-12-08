@@ -14,15 +14,28 @@ class GroupStore(val secret: GroupSecret, dir: File, val origin: String) {
     val hlc = Hlc()
     private val file = File(dir, "ops.jsonl").also { dir.mkdirs() }
 
-    fun load() {
+    fun load(currentUid: String? = null) {
         if (!file.exists()) return
-        file.forEachLine { line ->
+        val lines = file.readLines()
+        var modified = false
+        val reWrittenOps = ArrayList<Op>()
+        for (line in lines) {
             if (line.isNotBlank()) {
-                runCatching { AppJson.decodeFromString<Op>(line) }.getOrNull()?.let {
-                    index.add(it)
-                    hlc.observe(it.t, it.c)
+                val op = runCatching { AppJson.decodeFromString<Op>(line) }.getOrNull()
+                if (op != null) {
+                    var fixedOp = op
+                    if (op.o == origin && op.u.isEmpty() && !currentUid.isNullOrEmpty()) {
+                        fixedOp = op.copy(u = currentUid)
+                        modified = true
+                    }
+                    index.add(fixedOp)
+                    hlc.observe(fixedOp.t, fixedOp.c)
+                    reWrittenOps.add(fixedOp)
                 }
             }
+        }
+        if (modified) {
+            file.writeText(reWrittenOps.joinToString("") { AppJson.encodeToString(it) + "\n" })
         }
     }
 

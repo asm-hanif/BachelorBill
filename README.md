@@ -1,7 +1,4 @@
 # BachelorBill
-<<<<<<< HEAD
-Daily expense tracker application for shared flats.
-=======
 
 Mess manager: meals, market cost, fixed bills, deposits, notice board. Each phone keeps the full data in its
 own app storage (works offline) and syncs in real time through Firebase (Authentication + Cloud Firestore).
@@ -52,4 +49,3 @@ arrive as notifications. Android 15 limits such services to 6 hours per day whil
 
 ## Tests
 `./gradlew testDebugUnitTest` runs the billing, permission, identity/join, convergence and crypto tests.
->>>>>>> bf1eb41 (Fix join requests and sync: server-enforced identity, sealed ops, reliable Firestore listeners, notifications; remove Bluetooth/relay)
